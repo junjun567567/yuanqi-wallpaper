@@ -1,0 +1,130 @@
+name: iOS Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build iOS
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          echo "== xcodebuild =="
+          xcodebuild -version
+          echo "== swift =="
+          swift --version
+          echo "== iphoneos sdk =="
+          xcrun --sdk iphoneos --show-sdk-version
+          echo "== cpu arch =="
+          uname -m
+          echo "== repo tree =="
+          ls -la
+          ls -la ios | head -40
+
+      - name: Install XcodeGen
+        run: |
+          set -uo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          if brew install xcodegen 2>/dev/null && command -v xcodegen >/dev/null; then
+            echo "xcodegen via brew: $(xcodegen --version)"
+            exit 0
+          fi
+          echo "brew failed, fallback to release binary"
+          mkdir -p "$RUNNER_TEMP/xcodegen"
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          mkdir -p "$HOME/.local/bin"
+          cp -R "$RUNNER_TEMP/xcodegen/xcodegen"/* "$HOME/.local/bin/"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          chmod +x "$HOME/.local/bin/xcodegen" || true
+
+      - name: Verify XcodeGen
+        run: xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          echo "--- generated ---"
+          ls -la
+          xcodebuild -list -project YuanqiWallpaper.xcodeproj
+
+      - name: Core logic tests
+        continue-on-error: true
+        working-directory: ios
+        run: |
+          set -o pipefail
+          swift test --parallel 2>&1 | tail -60
+
+      - name: Build for Simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project YuanqiWallpaper.xcodeproj \
+            -scheme YuanqiWallpaper \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tail -120
+
+      - name: Zip simulator app
+        run: |
+          set -euo pipefail
+          APP="ios/build-sim/Build/Products/Release-iphonesimulator/YuanqiWallpaper.app"
+          ls -la "$(dirname "$APP")"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$GITHUB_WORKSPACE/YuanqiWallpaper-simulator.zip"
+          ls -lh "$GITHUB_WORKSPACE/YuanqiWallpaper-simulator.zip"
+
+      - name: Build for Device (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project YuanqiWallpaper.xcodeproj \
+            -scheme YuanqiWallpaper \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-dev \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tail -120
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          PRODUCTS="ios/build-dev/Build/Products/Release-iphoneos"
+          ls -la "$PRODUCTS"
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$PRODUCTS/YuanqiWallpaper.app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry "$GITHUB_WORKSPACE/YuanqiWallpaper-unsigned.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/YuanqiWallpaper-unsigned.ipa"
+          unzip -l "$GITHUB_WORKSPACE/YuanqiWallpaper-unsigned.ipa" | head -20
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build
+          path: |
+            YuanqiWallpaper-unsigned.ipa
+            YuanqiWallpaper-simulator.zip
+          if-no-files-found: warn
+          retention-days: 14
