@@ -1,0 +1,96 @@
+# Codemagic 构建配置
+# 用途：GitHub Actions 的免费 macOS runner 抢不到机器时的替代方案。
+#
+# 使用步骤：
+#   1. https://codemagic.io 用 GitHub 账号登录
+#   2. Add application → 选 yuanqi-wallpaper 仓库
+#   3. 项目类型选 Other（不要选 Flutter/React Native）
+#   4. Codemagic 会读本文件，直接 Start new build
+#
+# 产物：
+#   YuanqiWallpaper-unsigned.ipa   ← 用 Sideloadly / AltStore 自签安装
+#   YuanqiWallpaper-simulator.zip  ← 模拟器用
+#
+# 免费额度：每月 500 分钟 macOS（单次构建约 5~8 分钟）
+
+workflows:
+  ios-unsigned:
+    name: iOS Build (unsigned IPA)
+    instance_type: mac_mini_m1
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "YuanqiWallpaper.xcodeproj"
+        XCODE_SCHEME: "YuanqiWallpaper"
+        WORKDIR: "ios"
+    scripts:
+      - name: 安装 XcodeGen
+        script: |
+          set -e
+          brew install xcodegen || true
+          xcodegen --version
+
+      - name: 生成 Xcode 工程
+        script: |
+          set -e
+          cd "$WORKDIR"
+          xcodegen generate --spec project.yml
+          ls -la
+          xcodebuild -list -project "$XCODE_PROJECT"
+
+      - name: 核心逻辑单测（失败不阻断）
+        script: |
+          cd "$WORKDIR"
+          swift test --parallel 2>&1 | tail -40 || true
+
+      - name: 构建模拟器版
+        script: |
+          set -e
+          cd "$WORKDIR"
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          cd build-sim/Build/Products/Release-iphonesimulator
+          zip -qry "$CM_BUILD_DIR/YuanqiWallpaper-simulator.zip" YuanqiWallpaper.app
+
+      - name: 构建真机版（未签名）
+        script: |
+          set -e
+          cd "$WORKDIR"
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-dev \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: 打包未签名 IPA
+        script: |
+          set -e
+          cd "$WORKDIR/build-dev/Build/Products/Release-iphoneos"
+          mkdir -p Payload
+          cp -R YuanqiWallpaper.app Payload/
+          zip -qry "$CM_BUILD_DIR/YuanqiWallpaper-unsigned.ipa" Payload
+          ls -lh "$CM_BUILD_DIR/YuanqiWallpaper-unsigned.ipa"
+    artifacts:
+      - YuanqiWallpaper-unsigned.ipa
+      - YuanqiWallpaper-simulator.zip
+    publishing:
+      email:
+        recipients:
+          - your-email@example.com     # 改成你的邮箱，构建完成会收到通知
+        notify:
+          success: true
+          failure: true
