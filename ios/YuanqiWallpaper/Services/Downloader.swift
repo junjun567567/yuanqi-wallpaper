@@ -13,6 +13,7 @@
 //
 
 import Foundation
+import Combine
 import Photos
 
 final class Downloader: NSObject, ObservableObject {
