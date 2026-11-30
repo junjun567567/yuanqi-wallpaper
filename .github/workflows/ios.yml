@@ -9,7 +9,9 @@ on:
 jobs:
   build:
     name: Build iOS
-    runs-on: macos-14
+    # macos-15 / macos-14 会解析成 *-arm64-* 配置，免费账户不支持
+    # macos-13 是 Intel x86_64，免费账户可用
+    runs-on: macos-13
     timeout-minutes: 45
 
     steps:
@@ -72,7 +74,6 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee "$RUNNER_TEMP/sim.log" | tail -80
           STATUS=${PIPESTATUS[0]}
-          # 把编译错误转成 annotation：日志下载要授权，annotation 是公开的
           if [ "$STATUS" -ne 0 ]; then
             grep -E "error: " "$RUNNER_TEMP/sim.log" | sort -u | head -25 | \
               while IFS= read -r l; do echo "::error::[sim] $l"; done
