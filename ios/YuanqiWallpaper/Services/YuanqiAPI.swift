@@ -119,7 +119,7 @@ final class YuanqiAPI {
                 return data
             } catch let e as YuanqiError {
                 throw e
-            } catch {
+            } catch let e {
                 lastError = e
                 if attempt < retries - 1 {
                     try? await backoff(attempt)
