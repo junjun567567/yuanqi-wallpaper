@@ -17,17 +17,9 @@ jobs:
 
       - name: Toolchain
         run: |
-          echo "== xcodebuild =="
           xcodebuild -version
-          echo "== swift =="
           swift --version
-          echo "== iphoneos sdk =="
           xcrun --sdk iphoneos --show-sdk-version
-          echo "== cpu arch =="
-          uname -m
-          echo "== repo tree =="
-          ls -la
-          ls -la ios | head -40
 
       - name: Install XcodeGen
         run: |
@@ -38,7 +30,6 @@ jobs:
             echo "xcodegen via brew: $(xcodegen --version)"
             exit 0
           fi
-          echo "brew failed, fallback to release binary"
           mkdir -p "$RUNNER_TEMP/xcodegen"
           curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
             https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
@@ -48,16 +39,11 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           chmod +x "$HOME/.local/bin/xcodegen" || true
 
-      - name: Verify XcodeGen
-        run: xcodegen --version
-
       - name: Generate Xcode project
         working-directory: ios
         run: |
           set -euo pipefail
           xcodegen generate --spec project.yml
-          echo "--- generated ---"
-          ls -la
           xcodebuild -list -project YuanqiWallpaper.xcodeproj
 
       - name: Core logic tests
@@ -65,7 +51,11 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
-          swift test --parallel 2>&1 | tail -60
+          swift test --parallel 2>&1 | tee "$RUNNER_TEMP/test.log" | tail -40
+          if grep -qE "error: " "$RUNNER_TEMP/test.log"; then
+            grep -E "error: " "$RUNNER_TEMP/test.log" | head -10 | \
+              while IFS= read -r l; do echo "::error::[test] $l"; done
+          fi
 
       - name: Build for Simulator
         working-directory: ios
@@ -80,15 +70,22 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tail -120
+            build 2>&1 | tee "$RUNNER_TEMP/sim.log" | tail -80
+          STATUS=${PIPESTATUS[0]}
+          # 把编译错误转成 annotation：日志下载要授权，annotation 是公开的
+          if [ "$STATUS" -ne 0 ]; then
+            grep -E "error: " "$RUNNER_TEMP/sim.log" | sort -u | head -25 | \
+              while IFS= read -r l; do echo "::error::[sim] $l"; done
+            echo "::error::[sim] xcodebuild exit=$STATUS"
+          fi
+          exit "$STATUS"
 
       - name: Zip simulator app
         run: |
           set -euo pipefail
           APP="ios/build-sim/Build/Products/Release-iphonesimulator/YuanqiWallpaper.app"
-          ls -la "$(dirname "$APP")"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "$GITHUB_WORKSPACE/YuanqiWallpaper-simulator.zip"
-          ls -lh "$GITHUB_WORKSPACE/YuanqiWallpaper-simulator.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" \
+            "$GITHUB_WORKSPACE/YuanqiWallpaper-simulator.zip"
 
       - name: Build for Device (unsigned)
         working-directory: ios
@@ -103,20 +100,25 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tail -120
+            build 2>&1 | tee "$RUNNER_TEMP/dev.log" | tail -80
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            grep -E "error: " "$RUNNER_TEMP/dev.log" | sort -u | head -25 | \
+              while IFS= read -r l; do echo "::error::[dev] $l"; done
+            echo "::error::[dev] xcodebuild exit=$STATUS"
+          fi
+          exit "$STATUS"
 
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
           PRODUCTS="ios/build-dev/Build/Products/Release-iphoneos"
-          ls -la "$PRODUCTS"
           rm -rf "$RUNNER_TEMP/Payload"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$PRODUCTS/YuanqiWallpaper.app" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
           zip -qry "$GITHUB_WORKSPACE/YuanqiWallpaper-unsigned.ipa" Payload
           ls -lh "$GITHUB_WORKSPACE/YuanqiWallpaper-unsigned.ipa"
-          unzip -l "$GITHUB_WORKSPACE/YuanqiWallpaper-unsigned.ipa" | head -20
 
       - name: Upload artifacts
         if: always()
